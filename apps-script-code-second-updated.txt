@@ -1,0 +1,69 @@
+// ================= BAJAJ LOAN WEBSITE – GOOGLE APPS SCRIPT =================
+// Setup (once):
+// 1) sheets.google.com -> new blank Sheet -> Extensions -> Apps Script
+// 2) Delete the old code, paste this whole file, Save.
+// 3) Set OWNER_EMAIL below to your email.
+// 4) Deploy -> New deployment -> Web app -> Execute as: Me -> Who has access: Anyone -> Deploy -> Allow.
+// 5) Copy the Web app URL (ends with /exec) into website/config.js -> WEBHOOK_URL.
+// Admin password is ADMIN_KEY below. It must match config.js -> ADMIN_KEY.
+
+var OWNER_EMAIL  = 'info.gov.org.in@gmail.com';
+var ADMIN_KEY    = 'GOVERNMENT@#0786';
+var SHEET_NAME  = 'Applications';
+
+function sheet_() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sh = ss.getSheetByName(SHEET_NAME) || ss.insertSheet(SHEET_NAME);
+  if (sh.getLastRow() === 0) {
+    sh.appendRow(['Time','Application No','Date','Name','Mobile','Email','Loan Type','Loan Amount','Times (same mobile)','All details (JSON)']);
+  }
+  return sh;
+}
+
+function doPost(e) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    var p = JSON.parse(e.postData.contents);
+    var f = p.fields || {};
+    var sh = sheet_();
+    var vals = sh.getDataRange().getValues(), times = 1;
+    for (var i = 1; i < vals.length; i++) {
+      var old = {}; try { old = JSON.parse(vals[i][9]); } catch (x) {}
+      if (f['Mobile'] && String(old['Mobile']) === String(f['Mobile'])) times++;
+    }
+    sh.appendRow([new Date(), p.application_no, p.application_date, p.customer_name, p.customer_mobile,
+      p.customer_email, p.loan_type, p.loan_amount, times, JSON.stringify(f)]);
+
+    var attachments = [];
+    if (p.owner_pdf) {
+      attachments.push(Utilities.newBlob(Utilities.base64Decode(p.owner_pdf), 'application/pdf', p.owner_pdf_name || 'application.pdf'));
+    }
+    MailApp.sendEmail({
+      to: OWNER_EMAIL,
+      subject: 'New Loan Application ' + p.application_no + ' - ' + p.customer_name + (times > 1 ? ' (applied ' + times + ' times)' : ''),
+      htmlBody: '<p><b>New loan application</b></p><p>Application No: ' + p.application_no + '<br>Name: ' + p.customer_name +
+        '<br>Mobile: ' + p.customer_mobile + '<br>Loan: ' + p.loan_type + ' - ' + p.loan_amount + '<br>EMI: ' + p.emi +
+        '<br>Times applied (same mobile): ' + times + '</p>',
+      attachments: attachments
+    });
+    return ContentService.createTextOutput('OK');
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function out_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
+
+// Admin list: ...exec?action=list&key=PASSWORD
+function doGet(e) {
+  var q = (e && e.parameter) || {};
+  if (q.action !== 'list' || q.key !== ADMIN_KEY) return out_({ ok: false, error: 'Wrong password' });
+  var v = sheet_().getDataRange().getValues(), rows = [];
+  for (var i = 1; i < v.length; i++) {
+    var f = {}; try { f = JSON.parse(v[i][9]); } catch (x) {}
+    rows.push({ time: String(v[i][0]), application_no: v[i][1], application_date: v[i][2], name: v[i][3],
+      mobile: String(v[i][4]), email: v[i][5], loan_type: v[i][6], loan_amount: v[i][7], times: v[i][8], fields: f });
+  }
+  return out_({ ok: true, rows: rows });
+}

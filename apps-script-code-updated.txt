@@ -1,0 +1,100 @@
+// ===================================================================
+// BAJAJ LOAN WEBSITE - Google Apps Script (receiver + admin list)
+// ===================================================================
+// STEP 1: Google Sheet banaiye -> Extensions -> Apps Script.
+//         Purana code hata kar ye poora code paste kariye.
+// STEP 2: Neeche do lines me apna email aur apna password likhiye.
+// STEP 3: Deploy -> New deployment -> Type: Web app
+//         Execute as: Me   |   Who has access: Anyone -> Deploy
+//         (pehli baar "Allow" dabana padega). URL copy kariye (/exec par khatam).
+// STEP 4: Wo URL config.js me WEBHOOK_URL ke quotes me paste kariye.
+// Code badalne par: Deploy -> Manage deployments -> Edit -> New version.
+// ===================================================================
+
+var OWNER_EMAIL  = 'info.gov.org.in@gmail.com';          // <-- apna email
+var ADMIN_KEY    = 'GOVERNMENT@#0786';      // <-- admin password (sirf yahan rehta hai)
+var SHEET_NAME  = 'Applications';
+
+var HEAD = ['Time','Application No','Date','Name','Mobile','Email','Loan Type','Loan Amount','Check','PDF link','All details (JSON)'];
+
+function sheet_() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sh = ss.getSheetByName(SHEET_NAME) || ss.insertSheet(SHEET_NAME);
+  if (sh.getLastRow() === 0) sh.appendRow(HEAD);
+  return sh;
+}
+
+function out_(o) {
+  return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
+}
+
+// server-side check of the important fields
+function check_(f) {
+  var bad = [];
+  var amt = parseFloat(String(f.amount || '').replace(/[^0-9.]/g, '')) || 0;
+  if (!(amt > 0)) bad.push('amount');
+  if (!(parseFloat(f.tenure) > 0)) bad.push('tenure');
+  if (!/^[0-9]{10}$/.test(String(f.mobile || ''))) bad.push('mobile');
+  if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(String(f.ifsc || '').toUpperCase())) bad.push('IFSC');
+  if (!/^[0-9]{9,18}$/.test(String(f.acc_no || ''))) bad.push('account no');
+  return bad.length ? 'CHECK: ' + bad.join(', ') : 'OK';
+}
+
+// ---------- website sends an application here (POST) ----------
+function doPost(e) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    var p = JSON.parse(e.postData.contents);
+    var f = p.fields || {};
+    var sh = sheet_();
+
+    // how many times this mobile has applied
+    var vals = sh.getDataRange().getValues(), times = 1;
+    for (var i = 1; i < vals.length; i++) {
+      if (String(vals[i][4]) === String(p.mobile)) times++;
+    }
+
+    var pdfUrl = '';
+    var pdfBlob = null;
+    if (p.pdf) {
+      pdfBlob = Utilities.newBlob(Utilities.base64Decode(p.pdf), 'application/pdf', p.pdf_name || ('Application-' + p.application_no + '.pdf'));
+      pdfUrl = DriveApp.createFile(pdfBlob).getUrl();
+    }
+
+    var chk = check_(f);
+    sh.appendRow([new Date(), p.application_no, p.application_date, p.name, p.mobile, p.email,
+                  p.loan_type, p.amount, chk, pdfUrl, JSON.stringify(f)]);
+
+    var html = '<p><b>New loan application</b></p>' +
+      '<p>Application No: ' + p.application_no + '<br>Name: ' + p.name + '<br>Mobile: ' + p.mobile +
+      '<br>Loan: ' + p.loan_type + ' - Rs. ' + p.amount + '<br>Times applied from this mobile: <b>' + times + '</b>' +
+      '<br>Check: <b>' + chk + '</b></p>';
+    var mail = { to: OWNER_EMAIL, subject: 'New application ' + p.application_no + ' - ' + p.name + (times > 1 ? ' (repeat x' + times + ')' : ''), htmlBody: html };
+    if (pdfBlob) mail.attachments = [pdfBlob];
+    MailApp.sendEmail(mail);
+
+    return out_({ ok: true });
+  } catch (err) {
+    return out_({ ok: false, error: String(err) });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// ---------- admin page reads the list (GET, read-only) ----------
+// address: <WEBHOOK_URL>?action=list&key=ADMIN_KEY
+function doGet(e) {
+  var q = (e && e.parameter) || {};
+  if (q.action !== 'list' || q.key !== ADMIN_KEY) return out_({ ok: false, error: 'Wrong password' });
+  var v = sheet_().getDataRange().getValues(), rows = [];
+  for (var i = 1; i < v.length; i++) {
+    var r = v[i], f = {};
+    try { f = JSON.parse(r[10]); } catch (x) {}
+    rows.push({
+      time: String(r[0]), application_no: r[1], application_date: r[2], name: r[3], mobile: String(r[4]),
+      email: r[5], loan_type: r[6], loan_amount: r[7], check: r[8], pdf: r[9], fields: f
+    });
+  }
+  return out_({ ok: true, rows: rows });
+}
